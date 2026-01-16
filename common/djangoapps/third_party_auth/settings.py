@@ -55,6 +55,7 @@ def apply_settings(django_settings):
         'social_core.pipeline.social_auth.social_user',
         # No-op, kept so the step indexes of logins paused across an upgrade still line up.
         # Remove it through a deprecation.
+        'social_core.pipeline.social_auth.associate_by_email',
         'common.djangoapps.third_party_auth.pipeline.associate_by_email_if_login_api',
         'common.djangoapps.third_party_auth.pipeline.associate_by_email_if_saml',
         'common.djangoapps.third_party_auth.pipeline.associate_by_email_if_oauth',
