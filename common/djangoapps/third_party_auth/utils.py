@@ -3,70 +3,99 @@ Utility functions for third_party_auth
 """
 
 import datetime
-import logging
-from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import dateutil.parser
-import requests
-from django.contrib.auth.models import User  # lint-amnesty, pylint: disable=imported-auth-user
+from django.conf import settings
+from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django.utils.timezone import now
-from enterprise.models import EnterpriseCustomerIdentityProvider, EnterpriseCustomerUser
 from lxml import etree
 from onelogin.saml2.utils import OneLogin_Saml2_Utils
-from requests import exceptions
 from social_core.pipeline.social_auth import associate_by_email
-from common.djangoapps.student.models import (
-    email_exists_or_retired,
-    username_exists_or_retired
-)
 
+from common.djangoapps.student.models import email_exists_or_retired, username_exists_or_retired
 from common.djangoapps.third_party_auth.models import OAuth2ProviderConfig, SAMLProviderData
 from openedx.core.djangolib.markup import Text
+from openedx.core.lib.url_utils import UnsafeURLError, safe_get, validate_safe_url
 
 from . import provider
 
 SAML_XML_NS = 'urn:oasis:names:tc:SAML:2.0:metadata'  # The SAML Metadata XML namespace
 
-log = logging.getLogger(__name__)
+# safe_get follows redirects itself so that it can validate each hop. This is
+# the same number requests uses; it is more than any IdP needs, the point is
+# only that there is a limit.
+SAML_METADATA_MAX_REDIRECTS = 30
 
 
 class MetadataParseError(Exception):
     """ An error occurred while parsing the SAML metadata from an IdP """
-    pass  # lint-amnesty, pylint: disable=unnecessary-pass
+    pass  # pylint: disable=unnecessary-pass
 
 
-def fetch_metadata_xml(url):
+class SAMLMetadataURLError(UnsafeURLError):
+    """ A SAML metadata URL failed security validation """
+    pass  # pylint: disable=unnecessary-pass
+
+
+def _saml_metadata_url_error(error):
     """
-    Fetches IDP metadata from provider url
-    Returns: xml document
+    Wrap an UnsafeURLError from url_utils as a SAMLMetadataURLError that names the setting.
+    """
+    message = f"SAML metadata {error}"
+    if error.reason == 'private':
+        message += " Set SAML_METADATA_URL_ALLOW_PRIVATE_IPS = True in Django settings to allow this."
+    return SAMLMetadataURLError(message, reason=error.reason)
+
+
+def validate_saml_metadata_url(url):
+    """
+    Validate that a SAML metadata URL is safe to fetch.
+
+    Enforces HTTPS and applies the checks in
+    ``openedx.core.lib.url_utils.validate_safe_url``: loopback, link-local,
+    reserved, unspecified, multicast and cloud metadata addresses are blocked,
+    and hostnames are resolved and every address checked.
+
+    Private IP ranges (RFC 1918: 10.x, 172.16.x, 192.168.x) are also blocked by
+    default, since most Open edX deployments fetch SAML metadata from public IdPs.
+    Operators running in a private network where the SAML IdP has a private IP can
+    opt out by setting SAML_METADATA_URL_ALLOW_PRIVATE_IPS = True in Django settings.
+
+    This only checks one URL. Use fetch_saml_metadata_response to fetch, which
+    also checks every redirect.
+
+    Raises SAMLMetadataURLError if the URL fails validation.
     """
     try:
-        log.info("Fetching %s", url)
-        if not url.lower().startswith('https'):
-            log.warning("This SAML metadata URL is not secure! It should use HTTPS. (%s)", url)
-        response = requests.get(url, verify=True)  # May raise HTTPError or SSLError or ConnectionError
-        response.raise_for_status()  # May raise an HTTPError
+        validate_safe_url(
+            url,
+            require_https=True,
+            allow_private_ips=settings.SAML_METADATA_URL_ALLOW_PRIVATE_IPS,
+        )
+    except UnsafeURLError as error:
+        raise _saml_metadata_url_error(error) from error
 
-        try:
-            parser = etree.XMLParser(remove_comments=True)
-            xml = etree.fromstring(response.content, parser)
-        except etree.XMLSyntaxError:  # lint-amnesty, pylint: disable=try-except-raise
-            raise
-        # TODO: Can use OneLogin_Saml2_Utils to validate signed XML if anyone is using that
-        return xml
-    except (exceptions.SSLError, exceptions.HTTPError, exceptions.RequestException, MetadataParseError) as error:
-        # Catch and process exception in case of errors during fetching and processing saml metadata.
-        # Here is a description of each exception.
-        # SSLError is raised in case of errors caused by SSL (e.g. SSL cer verification failure etc.)
-        # HTTPError is raised in case of unexpected status code (e.g. 500 error etc.)
-        # RequestException is the base exception for any request related error that "requests" lib raises.
-        # MetadataParseError is raised if there is error in the fetched meta data (e.g. missing @entityID etc.)
-        log.exception(str(error), exc_info=error)
-        raise error
-    except etree.XMLSyntaxError as error:
-        log.exception(str(error), exc_info=error)
-        raise error
+
+def fetch_saml_metadata_response(url):
+    """
+    Fetch a SAML metadata URL, validating it and every redirect it follows.
+
+    Raises SAMLMetadataURLError if any URL fails validation or there are too
+    many redirects, and the requests exceptions for network errors. The caller
+    checks the status of the returned response.
+    """
+    try:
+        return safe_get(
+            url,
+            require_https=True,
+            allow_private_ips=settings.SAML_METADATA_URL_ALLOW_PRIVATE_IPS,
+            max_redirects=SAML_METADATA_MAX_REDIRECTS,
+            timeout=30,
+            verify=True,
+        )
+    except UnsafeURLError as error:
+        raise _saml_metadata_url_error(error) from error
 
 
 def parse_metadata_xml(xml, entity_id):
@@ -129,7 +158,7 @@ def parse_metadata_xml(xml, entity_id):
         # The only binding supported by python-saml and python-social-auth is HTTP-Redirect:
         sso_url = sso_bindings['urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect']
     except KeyError:
-        raise MetadataParseError("Unable to find SSO URL with HTTP-Redirect binding.")  # lint-amnesty, pylint: disable=raise-missing-from
+        raise MetadataParseError("Unable to find SSO URL with HTTP-Redirect binding.")  # pylint: disable=raise-missing-from  # noqa: B904
     return public_keys, sso_url, expires_at
 
 
@@ -198,49 +227,12 @@ def create_or_update_bulk_saml_provider_data(entity_id, public_keys, sso_url, ex
     return new_records_created
 
 
-def convert_saml_slug_provider_id(provider):  # lint-amnesty, pylint: disable=redefined-outer-name
-    """
-    Provider id is stored with the backend type prefixed to it (ie "saml-")
-    Slug is stored without this prefix.
-    This just converts between them whenever you expect the opposite of what you currently have.
-
-    Arguments:
-        provider (string): provider_id or slug
-
-    Returns:
-        (string): Opposite of what you inputted (slug -> provider_id; provider_id -> slug)
-    """
-    if provider.startswith('saml-'):
-        return provider[5:]
-    else:
-        return 'saml-' + provider
-
-
-def validate_uuid4_string(uuid_string):
-    """
-    Returns True if valid uuid4 string, or False
-    """
-    try:
-        UUID(uuid_string, version=4)
-    except ValueError:
-        return False
-    return True
-
-
 def is_saml_provider(backend, kwargs):
     """ Verify that the third party provider uses SAML """
     current_provider = provider.Registry.get_from_pipeline({'backend': backend, 'kwargs': kwargs})
     saml_providers_list = list(provider.Registry.get_enabled_by_backend_name('tpa-saml'))
     return (current_provider and
             current_provider.slug in [saml_provider.slug for saml_provider in saml_providers_list]), current_provider
-
-
-def is_enterprise_customer_user(provider_id, user):
-    """ Verify that the user linked to enterprise customer of current identity provider"""
-    enterprise_idp = EnterpriseCustomerIdentityProvider.objects.get(provider_id=provider_id)
-
-    return EnterpriseCustomerUser.objects.filter(enterprise_customer=enterprise_idp.enterprise_customer,
-                                                 user_id=user.id).exists()
 
 
 def is_oauth_provider(backend_name, **kwargs):

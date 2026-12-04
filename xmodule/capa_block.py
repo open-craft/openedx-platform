@@ -19,7 +19,6 @@ from zoneinfo import ZoneInfo
 
 import nh3
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
 from django.template.loader import render_to_string
 from django.utils.encoding import smart_str
 from django.utils.functional import cached_property
@@ -43,7 +42,12 @@ from xblock.fields import (
 )
 from xblock.progress import Progress
 from xblock.scorable import ScorableXBlockMixin, Score, ShowCorrectness
-from xblocks_contrib.problem import ProblemBlock as _ExtractedProblemBlock
+from xblock_problem import ProblemBlock as _ExtractedProblemBlock
+from xblock_problem.capa import responsetypes
+from xblock_problem.capa.capa_problem import LoncapaProblem, LoncapaSystem
+from xblock_problem.capa.inputtypes import Status
+from xblock_problem.capa.responsetypes import LoncapaProblemError, ResponseError, StudentInputError
+from xblock_problem.capa.util import convert_files_to_filenames, get_inner_html_from_xpath
 
 from common.djangoapps.xblock_django.constants import (
     ATTR_KEY_DEPRECATED_ANONYMOUS_USER_ID,
@@ -51,17 +55,10 @@ from common.djangoapps.xblock_django.constants import (
     ATTR_KEY_USER_IS_STAFF,
 )
 from openedx.core.djangolib.markup import HTML, Text
-from xmodule.capa import responsetypes
-from xmodule.capa.capa_problem import LoncapaProblem, LoncapaSystem
-from xmodule.capa.inputtypes import Status
-from xmodule.capa.responsetypes import LoncapaProblemError, ResponseError, StudentInputError
-from xmodule.capa.util import convert_files_to_filenames, get_inner_html_from_xpath
 from xmodule.raw_block import RawMixin
 from xmodule.util.builtin_assets import add_css_to_fragment, add_webpack_js_to_fragment
 from xmodule.x_module import XModuleMixin, XModuleToXBlockMixin, shim_xmodule_js
 from xmodule.xml_block import XmlMixin
-
-from .capa.xqueue_interface import XQueueService
 
 log = logging.getLogger("edx.courseware")
 
@@ -73,12 +70,6 @@ _ = lambda text: text  # pylint: disable=unnecessary-lambda-assignment
 NUM_RANDOMIZATION_BINS = 20
 # Never produce more than this many different seeds, no matter what.
 MAX_RANDOMIZATION_BINS = 1000
-
-
-try:
-    FEATURES = getattr(settings, "FEATURES", {})
-except ImproperlyConfigured:
-    FEATURES = {}
 
 
 class SHOWANSWER:  # pylint: disable=too-few-public-methods
@@ -144,6 +135,7 @@ class Randomization(String):  # pylint: disable=too-few-public-methods
 @XBlock.needs("i18n")
 @XBlock.needs("cache")
 @XBlock.needs("sandbox")
+@XBlock.needs("xqueue")
 @XBlock.needs("replace_urls")
 @XBlock.wants("call_to_action")
 class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-instance-attributes,too-many-ancestors
@@ -157,7 +149,7 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
     An XBlock representing a "problem".
 
     A problem contains zero or more respondable items, such as multiple choice,
-    numeric response, true/false, etc. See xmodule/capa/responsetypes.py
+    numeric response, true/false, etc. In xblocks-core, see xblock_problem/capa/responsetypes.py
     for the full ensemble.
 
     The rendering logic of a problem is largely encapsulated within
@@ -339,17 +331,6 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
         help=_("Source code for LaTeX and Word problems. This feature is not well-supported."), scope=Scope.settings
     )
     use_latex_compiler = Boolean(help=_("Enable LaTeX templates?"), default=False, scope=Scope.settings)
-    matlab_api_key = String(
-        display_name=_("Matlab API key"),
-        help=_(
-            "Enter the API key provided by MathWorks for accessing the MATLAB Hosted Service. "
-            "This key is granted for exclusive use by this course for the specified duration. "
-            "Please do not share the API key with other courses and notify MathWorks immediately "
-            "if you believe the key is exposed or compromised. To obtain a key for your course, "
-            "or to report an issue, please contact moocsupport@mathworks.com"
-        ),
-        scope=Scope.settings,
-    )
     markdown_edited = Boolean(
         help=_("Indicates if the problem was edited using the Markdown editor in the Authoring MFE."),
         scope=Scope.settings,
@@ -371,7 +352,7 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
         """
         # self.score is initialized in self.lcp but in this method is accessed before self.lcp so just call it first.
         try:
-            self.lcp
+            self.lcp  # noqa: B018
         except Exception as err:  # pylint: disable=broad-exception-caught
             html = self.handle_fatal_lcp_error(err if show_detailed_errors else None)
         else:
@@ -414,7 +395,7 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
           <other request-specific values here > }
         """
         # self.score is initialized in self.lcp but in this method is accessed before self.lcp so just call it first.
-        self.lcp  # pylint: disable=pointless-statement
+        self.lcp  # pylint: disable=pointless-statement  # noqa: B018
         handlers = {
             "hint_button": self.hint_button,
             "problem_get": self.get_problem,
@@ -424,7 +405,6 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
             "problem_show": self.get_answer,
             "score_update": self.update_score,
             "input_ajax": self.handle_input_ajax,
-            "ungraded_response": self.handle_ungraded_response,
         }
 
         _ = self.runtime.service(self, "i18n").gettext
@@ -551,10 +531,6 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
                 ProblemBlock.markdown,
                 ProblemBlock.use_latex_compiler,
                 ProblemBlock.show_correctness,
-                # Temporarily remove the ability to see MATLAB API key in Studio, as
-                # a pre-cursor to removing it altogether.
-                #   https://github.com/openedx/public-engineering/issues/192
-                ProblemBlock.matlab_api_key,
             ]
         )
         return non_editable_fields
@@ -648,7 +624,6 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
             resources_fs=self.runtime.resources_fs,
             seed=None,
             xqueue=None,
-            matlab_api_key=None,
         )
         try:
             lcp = LoncapaProblem(
@@ -695,7 +670,7 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
         capa_system = LoncapaSystem(
             ajax_url=None,
             # TODO set anonymous_student_id to the anonymous ID of the user which answered each problem
-            # Anonymous ID is required for Matlab, CodeResponse, and some custom problems that include
+            # Anonymous ID is required for CodeResponse and some custom problems that include
             # '$anonymous_student_id' in their XML.
             # For the purposes of this report, we don't need to support those use cases.
             anonymous_student_id=None,
@@ -708,7 +683,6 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
             resources_fs=self.runtime.resources_fs,
             seed=1,
             xqueue=None,
-            matlab_api_key=None,
         )
         _ = capa_system.i18n.gettext
 
@@ -818,7 +792,7 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
             lcp = self.new_lcp(self.get_state_for_lcp())
         except Exception as err:
             msg = f"cannot create LoncapaProblem {str(self.location)}: {err}"
-            raise LoncapaProblemError(msg).with_traceback(sys.exc_info()[2])
+            raise LoncapaProblemError(msg).with_traceback(sys.exc_info()[2])  # noqa: B904
 
         if self.score is None:
             self.set_score(self.score_from_lcp(lcp))
@@ -856,6 +830,7 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
 
         sandbox_service = self.runtime.service(self, "sandbox")
         cache_service = self.runtime.service(self, "cache")
+        xqueue_service = self.runtime.service(self, "xqueue")
 
         is_studio = getattr(self.runtime, "is_author_mode", False)
 
@@ -863,15 +838,15 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
             ajax_url=self.ajax_url,
             anonymous_student_id=anonymous_student_id,
             cache=cache_service,
-            can_execute_unsafe_code=sandbox_service.can_execute_unsafe_code,
+            # Remove with https://github.com/openedx/xblocks-core/issues/350
+            can_execute_unsafe_code=lambda: False,
             get_python_lib_zip=sandbox_service.get_python_lib_zip,
             DEBUG=self.debug,
             i18n=self.runtime.service(self, "i18n"),
             render_template=render_to_string,
             resources_fs=self.runtime.resources_fs,
             seed=seed,  # Why do we do this if we have self.seed?
-            xqueue=None if is_studio else XQueueService(self),
-            matlab_api_key=self.matlab_api_key,
+            xqueue=None if is_studio else xqueue_service,
         )
 
         return LoncapaProblem(
@@ -1467,7 +1442,7 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
         True iff full points
         """
         # self.score is initialized in self.lcp but in this method is accessed before self.lcp so just call it first.
-        self.lcp  # pylint: disable=pointless-statement
+        self.lcp  # pylint: disable=pointless-statement  # noqa: B018
         return self.score.raw_earned == self.score.raw_possible
 
     def answer_available(self):  # pylint: disable=too-many-branches,too-many-return-statements
@@ -1547,29 +1522,6 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
         self.publish_grade(grader_response=True)
 
         return {}  # No AJAX return is needed
-
-    def handle_ungraded_response(self, data):
-        """
-        Delivers a response from the XQueue to the capa problem
-
-        The score of the problem will not be updated
-
-        Args:
-            - data (dict) must contain keys:
-                            queuekey - a key specific to this response
-                            xqueue_body - the body of the response
-        Returns:
-            empty dictionary
-
-        No ajax return is needed, so an empty dict is returned
-        """
-        queuekey = data["queuekey"]
-        score_msg = data["xqueue_body"]
-
-        # pass along the xqueue message to the problem
-        self.lcp.ungraded_response(score_msg, queuekey)
-        self.set_state_from_lcp()
-        return {}
 
     def handle_input_ajax(self, data):
         """
@@ -2305,7 +2257,7 @@ class _BuiltInProblemBlock(  # pylint: disable=too-many-public-methods,too-many-
         # even if the number of attempts have been reset and this problem is regraded.
         self.lcp.context["attempt"] = max(self.attempts, 1)
         new_correct_map_list = []
-        for student_answers, correct_map in zip(self.student_answers_history, self.correct_map_history):
+        for student_answers, correct_map in zip(self.student_answers_history, self.correct_map_history):  # noqa: B905
             new_correct_map = self.lcp.get_grade_from_current_answers(student_answers, correct_map)
             new_correct_map_list.append(new_correct_map)
         self.lcp.correct_map_history = new_correct_map_list
@@ -2465,5 +2417,17 @@ def randomization_bin(seed, problem_id):
     return int(r_hash.hexdigest()[:7], 16) % NUM_RANDOMIZATION_BINS
 
 
-ProblemBlock = _ExtractedProblemBlock if settings.USE_EXTRACTED_PROBLEM_BLOCK else _BuiltInProblemBlock
+ProblemBlock = None
+
+
+def reset_class():
+    """Reset class as per django settings flag"""
+    global ProblemBlock
+    ProblemBlock = (
+        _ExtractedProblemBlock if settings.USE_EXTRACTED_PROBLEM_BLOCK else _BuiltInProblemBlock
+    )
+    return ProblemBlock
+
+
+reset_class()
 ProblemBlock.__name__ = "ProblemBlock"

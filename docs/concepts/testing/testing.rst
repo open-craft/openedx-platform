@@ -99,7 +99,8 @@ Running Python Unit tests
 *************************
 
 The following commands need to be run within a Python environment in
-which requirements/edx/testing.txt has been installed. If you are using a
+which the ``testing`` dependency group (``uv sync --no-default-groups --group testing``) has
+been installed. If you are using a
 Docker-based Open edX distribution, then you probably will want to run these
 commands within the LMS and/or CMS Docker containers.
 
@@ -285,7 +286,6 @@ your arguments after the ``--`` separator::
     npm run test-cms-webpack -- --your --args --here
     npm run test-lms-webpack -- --your --args --here
     npm run test-xmodule-vanilla -- --your --args --here
-    npm run test-xmodule-webpack -- --your --args --here
     npm run test-common-vanilla -- --your --args --here
     npm run test-common-require -- --your --args --here
 

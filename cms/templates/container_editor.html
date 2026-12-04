@@ -73,9 +73,6 @@ from openedx.core.release import RELEASE_LINE
                 <%static:include path="js/${template_name}.underscore" />
             </script>
         % endfor
-        <script type="text/template" id="image-modal-tpl">
-            <%static:include path="common/templates/image-modal.underscore" />
-        </script>
 
         <link rel="stylesheet" type="text/css" href="${static.url('js/vendor/timepicker/jquery.timepicker.css')}" />
         % for _, resource in resources:
@@ -100,6 +97,7 @@ from openedx.core.release import RELEASE_LINE
 </head>
 
 <body class="${static.dir_rtl()} <%block name='bodyclass'></%block> lang_${LANGUAGE_CODE} view-container">
+    <div id="page-notification"></div>
     <%static:js group='base_vendor' />
     <%static:webpack entry='commons' />
 

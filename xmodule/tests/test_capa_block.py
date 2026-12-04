@@ -14,7 +14,6 @@ from zoneinfo import ZoneInfo
 
 import ddt
 import pytest
-import requests
 import webob
 from codejail.safe_exec import SafeExecException
 from django.test import override_settings
@@ -26,19 +25,15 @@ from xblock.exceptions import NotFoundError
 from xblock.field_data import DictFieldData
 from xblock.fields import ScopeIds
 from xblock.scorable import Score
+from xblock_problem.capa import responsetypes
+from xblock_problem.capa.correctmap import CorrectMap
+from xblock_problem.capa.responsetypes import LoncapaProblemError, ResponseError, StudentInputError
+from xblock_problem.capa.xqueue_submission import XQueueInterfaceSubmission
 
 from lms.djangoapps.courseware.user_state_client import XBlockUserState
 from openedx.core.djangolib.testing.utils import skip_unless_lms
-from xmodule.capa import responsetypes
-from xmodule.capa.correctmap import CorrectMap
-from xmodule.capa.responsetypes import (
-    LoncapaProblemError,
-    ResponseError,
-    StudentInputError,
-)
-from xmodule.capa.tests.test_util import UseUnsafeCodejail
-from xmodule.capa.xqueue_interface import XQueueInterface
-from xmodule.capa_block import ComplexEncoder, ProblemBlock
+from xmodule.capa_block import ComplexEncoder
+from xmodule.capa_block import _BuiltInProblemBlock as ProblemBlock
 from xmodule.tests import DATA_DIR
 
 from ..capa_block import RANDOMIZATION, SHOWANSWER
@@ -203,6 +198,7 @@ if submission[0] == '':
 
 @ddt.ddt
 @skip_unless_lms
+@pytest.mark.django_db
 class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
     """Tests for various problem types in XBlocks."""
 
@@ -268,21 +264,6 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         # not visible.
         problem = CapaFactory.create()
         assert not problem.answer_available()
-
-    @ddt.data(
-        (requests.exceptions.ReadTimeout, (1, "failed to read from the server")),
-        (requests.exceptions.ConnectionError, (1, "cannot connect to server")),
-    )
-    @ddt.unpack
-    def test_xqueue_request_exception(self, exception, result):
-        """
-        Makes sure that platform will raise appropriate exception in case of
-        connect/read timeout(s) to request to xqueue
-        """
-        xqueue_interface = XQueueInterface("http://example.com/xqueue", Mock())
-        with patch.object(xqueue_interface.session, "post", side_effect=exception):
-            response = xqueue_interface._http_post("http://some/fake/url", {})  # pylint: disable=protected-access
-            assert response == result
 
     def test_showanswer_attempted(self):
         """Check answer availability changes after attempting the problem."""
@@ -793,14 +774,14 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         # If we have no underscores in the name, then the key is invalid
         invalid_get_dict = MultiDict({"input": "test"})
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError):  # noqa: PT011
             result = ProblemBlock.make_dict_of_responses(invalid_get_dict)
 
         # Two equivalent names (one list, one non-list)
         # One of the values would overwrite the other, so detect this
         # and raise an exception
         invalid_get_dict = MultiDict({"input_1[]": "test 1", "input_1": "test 2"})
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError):  # noqa: PT011
             result = ProblemBlock.make_dict_of_responses(invalid_get_dict)
 
     def test_submit_problem_correct(self):
@@ -811,8 +792,8 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         # Simulate that all answers are marked correct, no matter
         # what the input is, by patching CorrectMap.is_correct()
         # Also simulate rendering the HTML
-        with patch("xmodule.capa.correctmap.CorrectMap.is_correct") as mock_is_correct:
-            with patch("xmodule.capa_block.ProblemBlock.get_problem_html") as mock_html:
+        with patch("xblock_problem.capa.correctmap.CorrectMap.is_correct") as mock_is_correct:
+            with patch("xmodule.capa_block._BuiltInProblemBlock.get_problem_html") as mock_html:
                 mock_is_correct.return_value = True
                 mock_html.return_value = "Test HTML"
 
@@ -831,11 +812,9 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         # and that this was considered attempt number 2 for grading purposes
         assert block.lcp.context["attempt"] == 2
 
-    @patch("xmodule.capa.correctmap.CorrectMap.is_correct")
-    @patch("xmodule.capa_block.ProblemBlock.get_problem_html")
-    def test_submit_problem_with_grading_method_disable(
-        self, mock_html: Mock, mock_is_correct: Mock
-    ):
+    @patch("xblock_problem.capa.correctmap.CorrectMap.is_correct")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.get_problem_html")
+    def test_submit_problem_with_grading_method_disable(self, mock_html: Mock, mock_is_correct: Mock):
         """
         Test that without a specific grading method, the score behaves as
         standard (Last Attempt).
@@ -873,8 +852,8 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         assert block.lcp.context["attempt"] == 3
         assert block.score == Score(raw_earned=1, raw_possible=1)
 
-    @patch("xmodule.capa.correctmap.CorrectMap.is_correct")
-    @patch("xmodule.capa_block.ProblemBlock.get_problem_html")
+    @patch("xblock_problem.capa.correctmap.CorrectMap.is_correct")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.get_problem_html")
     def test_submit_problem_with_grading_method_enable(self, mock_html: Mock, mock_is_correct: Mock):
         """
         Test that the grading method is enabled when submit a problem.
@@ -895,8 +874,8 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
             assert block.score == Score(raw_earned=1, raw_possible=1)
             mock_get_score.assert_called()
 
-    @patch("xmodule.capa.correctmap.CorrectMap.is_correct")
-    @patch("xmodule.capa_block.ProblemBlock.get_problem_html")
+    @patch("xblock_problem.capa.correctmap.CorrectMap.is_correct")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.get_problem_html")
     def test_submit_problem_grading_method_always_enabled(self, mock_html: Mock, mock_is_correct: Mock):
         """
         Test problem submission when grading method is always enabled by default.
@@ -948,8 +927,8 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         assert block.lcp.context["attempt"] == 4
         assert block.score == Score(raw_earned=1, raw_possible=1)
 
-    @patch("xmodule.capa.correctmap.CorrectMap.is_correct")
-    @patch("xmodule.capa_block.ProblemBlock.get_problem_html")
+    @patch("xblock_problem.capa.correctmap.CorrectMap.is_correct")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.get_problem_html")
     def test_submit_problem_grading_method_always_enabled_highest_score(self, mock_html: Mock, mock_is_correct: Mock):
         """
         Test problem submission when grading method is always enabled by default
@@ -1001,8 +980,8 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         assert block.lcp.context["attempt"] == 4
         assert block.score == Score(raw_earned=1, raw_possible=1)
 
-    @patch("xmodule.capa.correctmap.CorrectMap.is_correct")
-    @patch("xmodule.capa_block.ProblemBlock.get_problem_html")
+    @patch("xblock_problem.capa.correctmap.CorrectMap.is_correct")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.get_problem_html")
     def test_submit_problem_correct_last_score(self, mock_html: Mock, mock_is_correct: Mock):
         """
         Test the `last_score` grading method.
@@ -1034,8 +1013,8 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         assert block.lcp.context["attempt"] == 2
         assert block.score == Score(raw_earned=0, raw_possible=1)
 
-    @patch("xmodule.capa.correctmap.CorrectMap.is_correct")
-    @patch("xmodule.capa_block.ProblemBlock.get_problem_html")
+    @patch("xblock_problem.capa.correctmap.CorrectMap.is_correct")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.get_problem_html")
     def test_submit_problem_correct_highest_score(self, mock_html: Mock, mock_is_correct: Mock):
         """
         Test the `highest_score` grading method.
@@ -1066,8 +1045,8 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         assert block.lcp.context["attempt"] == 2
         assert block.score == Score(raw_earned=1, raw_possible=1)
 
-    @patch("xmodule.capa.correctmap.CorrectMap.is_correct")
-    @patch("xmodule.capa_block.ProblemBlock.get_problem_html")
+    @patch("xblock_problem.capa.correctmap.CorrectMap.is_correct")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.get_problem_html")
     def test_submit_problem_correct_first_score(self, mock_html: Mock, mock_is_correct: Mock):
         """
         Test the `first_score` grading method.
@@ -1098,8 +1077,8 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         assert block.lcp.context["attempt"] == 2
         assert block.score == Score(raw_earned=0, raw_possible=1)
 
-    @patch("xmodule.capa.correctmap.CorrectMap.is_correct")
-    @patch("xmodule.capa_block.ProblemBlock.get_problem_html")
+    @patch("xblock_problem.capa.correctmap.CorrectMap.is_correct")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.get_problem_html")
     def test_submit_problem_correct_average_score(self, mock_html: Mock, mock_is_correct: Mock):
         """
         Test the `average_score` grading method.
@@ -1156,7 +1135,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block = CapaFactory.create(attempts=0)
 
         # Simulate marking the input incorrect
-        with patch("xmodule.capa.correctmap.CorrectMap.is_correct") as mock_is_correct:
+        with patch("xblock_problem.capa.correctmap.CorrectMap.is_correct") as mock_is_correct:
             mock_is_correct.return_value = False
 
             # Check the problem
@@ -1177,9 +1156,9 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         # Problem closed -- cannot submit
         # Simulate that ProblemBlock.closed() always returns True
-        with patch("xmodule.capa_block.ProblemBlock.closed") as mock_closed:
+        with patch("xmodule.capa_block._BuiltInProblemBlock.closed") as mock_closed:
             mock_closed.return_value = True
-            with pytest.raises(NotFoundError):
+            with pytest.raises(NotFoundError):  # noqa: PT012
                 get_request_dict = {CapaFactory.input_key(): "3.14"}
                 block.submit_problem(get_request_dict)
 
@@ -1196,7 +1175,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block.done = True
 
         # Expect that we cannot submit
-        with pytest.raises(NotFoundError):
+        with pytest.raises(NotFoundError):  # noqa: PT012
             get_request_dict = {CapaFactory.input_key(): "3.14"}
             block.submit_problem(get_request_dict)
 
@@ -1225,7 +1204,9 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         # Simulate that the problem is queued
         multipatch = patch.multiple(
-            "xmodule.capa.capa_problem.LoncapaProblem", is_queued=DEFAULT, get_recentmost_queuetime=DEFAULT
+            "xblock_problem.capa.capa_problem.LoncapaProblem",
+            is_queued=DEFAULT,
+            get_recentmost_queuetime=DEFAULT,
         )
         with multipatch as values:
             values["is_queued"].return_value = True
@@ -1241,9 +1222,9 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         assert block.attempts == 1
 
     @pytest.mark.django_db
-    @patch.object(XQueueInterface, "_http_post")
+    @patch.object(XQueueInterfaceSubmission, "send_to_submission")
     def test_submit_problem_with_files(self, mock_xqueue_post):
-        """Verify file-upload submissions are sent correctly to XQueue via submit_problem."""
+        """Verify file-upload submissions reach edx-submissions via submit_problem."""
         # Check a problem with uploaded files, using the submit_problem API.
 
         # The files we'll be uploading.
@@ -1255,8 +1236,8 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         block = CapaFactoryWithFiles.create()
 
-        # Mock the XQueueInterface post method
-        mock_xqueue_post.return_value = (0, "ok")
+        # Mock the hand-off to edx-submissions
+        mock_xqueue_post.return_value = {}
 
         # Create a request dictionary for submit_problem.
         get_request_dict = {
@@ -1266,51 +1247,24 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         block.submit_problem(get_request_dict)
 
-        # _http_post is called like this:
-        #   _http_post(
-        #       'http://example.com/xqueue/xqueue/submit/',
-        #       {
-        #           'xqueue_header':
-        #               '{"lms_key": "df34fb702620d7ae892866ba57572491", '
-        #               '"lms_callback_url": "/", '
-        #               '"queue_name": "BerkeleyX-cs188x"}',
-        #           'xqueue_body':
-        #               '{"student_info": "{\\"anonymous_student_id\\": '
-        #               '\\"student\\", \\"submission_time\\": '
-        #               '\\"20131117183318\\"}", '
-        #               '"grader_payload": "{\\"project\\": \\"p3\\"}", '
-        #               '"student_response": ""}',
-        #       },
-        #       files={
-        #           path(
-        #               u'/home/ned/edx/edx-platform/common/test/data/uploads/'
-        #               'asset.html'
-        #           ):
-        #               <open file u'/home/ned/edx/edx-platform/common/test/data/uploads/'
-        #               'asset.html', mode 'r' at 0x49c5f60>,
-        #           path(
-        #               u'/home/ned/edx/edx-platform/common/test/data/uploads/'
-        #               'image.jpg'
-        #           ):
-        #               <open file u'/home/ned/edx/edx-platform/common/test/data/uploads/'
-        #               'image.jpg', mode 'r' at 0x49c56f0>,
-        #           path(
-        #               u'/home/ned/edx/edx-platform/common/test/data/uploads/'
-        #               'textbook.pdf'
-        #           ):
-        #               <open file  u'/home/ned/edx/edx-platform/common/test/data/uploads/'
-        #               'textbook.pdf', mode 'r' at 0x49c5a50>,
-        #       },
+        # send_to_submission is called like this:
+        #   send_to_submission(
+        #       '{"lms_key": "df34fb702620d7ae892866ba57572491", "queue_name": "BerkeleyX-cs188x"}',
+        #       '{"student_info": "{\\"anonymous_student_id\\": \\"student\\", '
+        #       '\\"submission_time\\": \\"20131117183318\\"}", '
+        #       '"grader_payload": "{\\"project\\": \\"p3\\"}", "student_response": ""}',
+        #       "df34fb702620d7ae892866ba57572491",
+        #       {"/path/to/prog1.py": <open file>, ...},
         #   )
 
         assert mock_xqueue_post.call_count == 1
-        _, kwargs = mock_xqueue_post.call_args
-        self.assertCountEqual(fpaths, list(kwargs["files"].keys()))
-        for fpath, fileobj in kwargs["files"].items():
+        files = mock_xqueue_post.call_args.args[3]
+        self.assertCountEqual(fpaths, list(files.keys()))  # noqa: PT009
+        for fpath, fileobj in files.items():
             assert fpath == fileobj.name
 
     @pytest.mark.django_db
-    @patch.object(XQueueInterface, "_http_post")
+    @patch.object(XQueueInterfaceSubmission, "send_to_submission")
     def test_submit_problem_with_files_as_xblock(self, mock_xqueue_post):
         """Verify file-upload submissions work correctly via the XBlock handler API."""
         # Check a problem with uploaded files, using the XBlock API.
@@ -1325,12 +1279,12 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         block = CapaFactoryWithFiles.create()
 
-        # Mock the XQueueInterface post method
-        mock_xqueue_post.return_value = (0, "ok")
+        # Mock the hand-off to edx-submissions
+        mock_xqueue_post.return_value = {}
 
         # Create a webob Request with the files uploaded.
         post_data = []
-        for fname, fileobj in zip(fnames, fileobjs):
+        for fname, fileobj in zip(fnames, fileobjs):  # noqa: B905
             post_data.append((CapaFactoryWithFiles.input_key(response_num=2), (fname, fileobj)))
         post_data.append((CapaFactoryWithFiles.input_key(response_num=3), "None"))
         request = webob.Request.blank("/some/fake/url", POST=post_data, content_type="multipart/form-data")
@@ -1338,9 +1292,9 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block.handle("xmodule_handler", request, "problem_check")
 
         assert mock_xqueue_post.call_count == 1
-        _, kwargs = mock_xqueue_post.call_args
-        self.assertCountEqual(fnames, list(kwargs["files"].keys()))
-        for fpath, fileobj in kwargs["files"].items():
+        files = mock_xqueue_post.call_args.args[3]
+        self.assertCountEqual(fnames, list(files.keys()))  # noqa: PT009
+        for fpath, fileobj in files.items():
             assert fpath == fileobj.name
 
     def test_submit_problem_error(self):
@@ -1353,7 +1307,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
             block = CapaFactory.create(attempts=1, user_is_staff=False)
 
             # Simulate answering a problem that raises the exception
-            with patch("xmodule.capa.capa_problem.LoncapaProblem.grade_answers") as mock_grade:
+            with patch("xblock_problem.capa.capa_problem.LoncapaProblem.grade_answers") as mock_grade:
                 mock_grade.side_effect = exception_class("test error")
 
                 get_request_dict = {CapaFactory.input_key(): "3.14"}
@@ -1380,7 +1334,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
             block = CapaFactory.create(attempts=1, user_is_staff=False)
 
             # Simulate a codejail exception "Exception: Couldn't execute jailed code"
-            with patch("xmodule.capa.capa_problem.LoncapaProblem.grade_answers") as mock_grade:
+            with patch("xblock_problem.capa.capa_problem.LoncapaProblem.grade_answers") as mock_grade:
                 try:
                     raise ResponseError(
                         "Couldn't execute jailed code: stdout: '', "
@@ -1416,7 +1370,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block.runtime.is_author_mode = True
 
         # Simulate answering a problem that raises the exception
-        with patch("xmodule.capa.capa_problem.LoncapaProblem.grade_answers") as mock_grade:
+        with patch("xblock_problem.capa.capa_problem.LoncapaProblem.grade_answers") as mock_grade:
             error_msg = "Superterrible error happened: ☠"
             mock_grade.side_effect = Exception(error_msg)
 
@@ -1450,7 +1404,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
             block = CapaFactory.create(attempts=1, user_is_staff=False)
 
             # Simulate answering a problem that raises the exception
-            with patch("xmodule.capa.capa_problem.LoncapaProblem.grade_answers") as mock_grade:
+            with patch("xblock_problem.capa.capa_problem.LoncapaProblem.grade_answers") as mock_grade:
                 mock_grade.side_effect = exception_class("ȧƈƈḗƞŧḗḓ ŧḗẋŧ ƒǿř ŧḗşŧīƞɠ")
 
                 get_request_dict = {CapaFactory.input_key(): "3.14"}
@@ -1475,7 +1429,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
             block = CapaFactory.create(attempts=1, user_is_staff=True)
 
             # Simulate answering a problem that raises an exception
-            with patch("xmodule.capa.capa_problem.LoncapaProblem.grade_answers") as mock_grade:
+            with patch("xblock_problem.capa.capa_problem.LoncapaProblem.grade_answers") as mock_grade:
                 mock_grade.side_effect = exception_class("test error")
 
                 get_request_dict = {CapaFactory.input_key(): "3.14"}
@@ -1506,7 +1460,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block = CapaFactory.create(show_correctness=show_correctness, due=self.tomorrow_str, correct=is_correct)
 
         # Simulate marking the input correct/incorrect
-        with patch("xmodule.capa.correctmap.CorrectMap.is_correct") as mock_is_correct:
+        with patch("xblock_problem.capa.correctmap.CorrectMap.is_correct") as mock_is_correct:
             mock_is_correct.return_value = is_correct
 
             # Check the problem
@@ -1529,7 +1483,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block.choose_new_seed = Mock(wraps=block.choose_new_seed)
 
         # Stub out HTML rendering
-        with patch("xmodule.capa_block.ProblemBlock.get_problem_html") as mock_html:
+        with patch("xmodule.capa_block._BuiltInProblemBlock.get_problem_html") as mock_html:
             mock_html.return_value = "<div>Test HTML</div>"
 
             # Reset the problem
@@ -1537,7 +1491,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
             result = block.reset_problem(get_request_dict)
 
         # Expect that the request was successful
-        assert ("success" in result) and result["success"]
+        assert ("success" in result) and result["success"]  # noqa: PT018
 
         # Expect that the problem HTML is retrieved
         assert "html" in result
@@ -1552,7 +1506,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block = CapaFactory.create(rerandomize=RANDOMIZATION.ALWAYS)
 
         # Simulate that the problem is closed
-        with patch("xmodule.capa_block.ProblemBlock.closed") as mock_closed:
+        with patch("xmodule.capa_block._BuiltInProblemBlock.closed") as mock_closed:
             mock_closed.return_value = True
 
             # Try to reset the problem
@@ -1560,7 +1514,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
             result = block.reset_problem(get_request_dict)
 
         # Expect that the problem was NOT reset
-        assert ("success" in result) and (not result["success"])
+        assert ("success" in result) and (not result["success"])  # noqa: PT018
 
     def test_reset_problem_not_done(self):
         """Verify reset is blocked when the problem is not yet completed."""
@@ -1572,7 +1526,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         result = block.reset_problem(get_request_dict)
 
         # Expect that the problem was NOT reset
-        assert ("success" in result) and (not result["success"])
+        assert ("success" in result) and (not result["success"])  # noqa: PT018
 
     def test_rescore_problem_correct(self):
         """Ensure rescoring marks the problem correct without incrementing attempts."""
@@ -1581,13 +1535,15 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         # Simulate that all answers are marked correct, no matter
         # what the input is, by patching LoncapaResponse.evaluate_answers()
-        with patch("xmodule.capa.responsetypes.LoncapaResponse.evaluate_answers") as mock_evaluate_answers:
+        with patch(
+            "xblock_problem.capa.responsetypes.LoncapaResponse.evaluate_answers"
+        ) as mock_evaluate_answers:
             mock_evaluate_answers.return_value = CorrectMap(
                 answer_id=CapaFactory.answer_key(),
                 correctness="correct",
                 npoints=1,
             )
-            with patch("xmodule.capa.correctmap.CorrectMap.is_correct") as mock_is_correct:
+            with patch("xblock_problem.capa.correctmap.CorrectMap.is_correct") as mock_is_correct:
                 mock_is_correct.return_value = True
 
                 # Check the problem
@@ -1628,10 +1584,10 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         # In case of rescore with only_if_higher=True it should update score of block
         # if previous score was lower
 
-        with patch("xmodule.capa.correctmap.CorrectMap.is_correct") as mock_is_correct:
+        with patch("xblock_problem.capa.correctmap.CorrectMap.is_correct") as mock_is_correct:
             mock_is_correct.return_value = True
             block.set_score(block.score_from_lcp(block.lcp))
-            with patch("xmodule.capa.responsetypes.NumericalResponse.get_staff_ans") as get_staff_ans:
+            with patch("xblock_problem.capa.responsetypes.NumericalResponse.get_staff_ans") as get_staff_ans:
                 get_staff_ans.return_value = 1 + 0j
                 block.rescore(only_if_higher=True)
 
@@ -1651,7 +1607,9 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         # Simulate that all answers are marked incorrect, no matter
         # what the input is, by patching LoncapaResponse.evaluate_answers()
-        with patch("xmodule.capa.responsetypes.LoncapaResponse.evaluate_answers") as mock_evaluate_answers:
+        with patch(
+            "xblock_problem.capa.responsetypes.LoncapaResponse.evaluate_answers"
+        ) as mock_evaluate_answers:
             mock_evaluate_answers.return_value = CorrectMap(CapaFactory.answer_key(), "incorrect")
             block.rescore(only_if_higher=False)
 
@@ -1691,7 +1649,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
             assert block.lcp.context["attempt"] == 1
             mock_get_rescore.assert_called()
 
-    @patch("xmodule.capa_block.ProblemBlock.publish_grade")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.publish_grade")
     def test_rescore_problem_grading_method_always_enabled(self, mock_publish_grade: Mock):
         """
         Test the rescore method when grading method is always enabled by default.
@@ -1731,11 +1689,9 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block.grading_method = "average_score"
         block.rescore(only_if_higher=False)
 
-        mock_publish_grade.assert_called_with(
-            score=Score(raw_earned=0.33, raw_possible=1), only_if_higher=False
-        )
+        mock_publish_grade.assert_called_with(score=Score(raw_earned=0.33, raw_possible=1), only_if_higher=False)
 
-    @patch("xmodule.capa_block.ProblemBlock.publish_grade")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.publish_grade")
     def test_rescore_problem_grading_method_always_enabled_with_various_methods(self, mock_publish_grade: Mock):
         """
         Test the rescore method when grading method is always enabled by default
@@ -1777,7 +1733,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block.rescore(only_if_higher=False)
         assert block.score == Score(raw_earned=1, raw_possible=1)
 
-    @patch("xmodule.capa_block.ProblemBlock.publish_grade")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.publish_grade")
     def test_rescore_problem_update_grading_method(self, mock_publish_grade: Mock):
         """
         Test the rescore method when the grading method is updated.
@@ -1832,7 +1788,9 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block = CapaFactory.create(done=True)
 
         # Try to rescore the problem, and get exception
-        with patch("xmodule.capa.capa_problem.LoncapaProblem.supports_rescoring") as mock_supports_rescoring:
+        with patch(
+            "xblock_problem.capa.capa_problem.LoncapaProblem.supports_rescoring"
+        ) as mock_supports_rescoring:
             mock_supports_rescoring.return_value = False
             with pytest.raises(NotImplementedError):
                 block.rescore(only_if_higher=False)
@@ -1848,7 +1806,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         with patch.object(block.lcp, "calculate_score", return_value={"score": 1, "total": 2}):
             result = block.calculate_score_list()
             expected_result = [Score(raw_earned=1, raw_possible=2), Score(raw_earned=1, raw_possible=2)]
-            self.assertEqual(result, expected_result)
+            self.assertEqual(result, expected_result)  # noqa: PT009
 
     def test_calculate_score_list_empty(self):
         """
@@ -1862,7 +1820,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         with patch.object(block.lcp, "calculate_score", return_value=Mock()):
             result = block.calculate_score_list()
-            self.assertEqual(result, [])
+            self.assertEqual(result, [])  # noqa: PT009
             block.lcp.calculate_score.assert_not_called()
 
     def test_update_correctness_list_updates_attempt(self):
@@ -1873,7 +1831,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         block.update_correctness_list()
 
-        self.assertEqual(block.lcp.context["attempt"], 1)
+        self.assertEqual(block.lcp.context["attempt"], 1)  # noqa: PT009
 
     def test_update_correctness_list_with_history(self):
         """
@@ -1887,10 +1845,10 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         with patch.object(block.lcp, "get_grade_from_current_answers", return_value=correct_map):
             block.update_correctness_list()
-            self.assertEqual(block.lcp.context["attempt"], 2)
+            self.assertEqual(block.lcp.context["attempt"], 2)  # noqa: PT009
             block.lcp.get_grade_from_current_answers.assert_called_once_with(student_answers, correct_map)
-            self.assertEqual(block.lcp.correct_map_history, [correct_map])
-            self.assertEqual(block.lcp.correct_map.get_dict(), correct_map.get_dict())
+            self.assertEqual(block.lcp.correct_map_history, [correct_map])  # noqa: PT009
+            self.assertEqual(block.lcp.correct_map.get_dict(), correct_map.get_dict())  # noqa: PT009
 
     def test_update_correctness_list_without_history(self):
         """
@@ -1905,7 +1863,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         with patch.object(block.lcp, "get_grade_from_current_answers", return_value=Mock()):
             block.update_correctness_list()
-            self.assertEqual(block.lcp.context["attempt"], 1)
+            self.assertEqual(block.lcp.context["attempt"], 1)  # noqa: PT009
             block.lcp.get_grade_from_current_answers.assert_not_called()
 
     def test_get_rescore_with_grading_method(self):
@@ -1920,7 +1878,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         result = block.get_rescore_with_grading_method()
 
-        self.assertEqual(result, Score(raw_earned=1, raw_possible=1))
+        self.assertEqual(result, Score(raw_earned=1, raw_possible=1))  # noqa: PT009
 
     def test_get_score_with_grading_method(self):
         """
@@ -1936,10 +1894,10 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         score = block.get_score_with_grading_method(block.score_from_lcp(block.lcp))
 
-        self.assertEqual(score, expected_score)
-        self.assertEqual(block.score, expected_score)
+        self.assertEqual(score, expected_score)  # noqa: PT009
+        self.assertEqual(block.score, expected_score)  # noqa: PT009
 
-    @patch("xmodule.capa_block.ProblemBlock.score_from_lcp")
+    @patch("xmodule.capa_block._BuiltInProblemBlock.score_from_lcp")
     def test_get_score_with_grading_method_updates_score(self, mock_score_from_lcp: Mock):
         """
         Test that the `get_score_with_grading_method` method returns the correct score.
@@ -1953,8 +1911,8 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
         score = block.get_score_with_grading_method(current_score)
 
-        self.assertEqual(score, current_score)
-        self.assertEqual(block.score_history, [current_score])
+        self.assertEqual(score, current_score)  # noqa: PT009
+        self.assertEqual(block.score_history, [current_score])  # noqa: PT009
 
     def test_get_score_with_grading_method_calls_grading_method_handler(self):
         """
@@ -2000,8 +1958,8 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         factory = self.capa_factory_for_problem_xml(xml_str)
 
         # When codejail safe_exec fails upon problem creation, a LoncapaProblemError should be raised.
-        with pytest.raises(LoncapaProblemError):
-            with patch("xmodule.capa.capa_problem.safe_exec") as mock_safe_exec:
+        with pytest.raises(LoncapaProblemError):  # noqa: PT012
+            with patch("xblock_problem.capa.capa_problem.safe_exec") as mock_safe_exec:
                 mock_safe_exec.side_effect = SafeExecException()
                 factory.create()
 
@@ -2016,7 +1974,9 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block.submit_problem(get_request_dict)
 
         # Simulate answering a problem that raises the exception
-        with patch("xmodule.capa.capa_problem.LoncapaProblem.get_grade_from_current_answers") as mock_rescore:
+        with patch(
+            "xblock_problem.capa.capa_problem.LoncapaProblem.get_grade_from_current_answers"
+        ) as mock_rescore:
             mock_rescore.side_effect = exception_class("test error \u03a9")
             with pytest.raises(exception_class):
                 block.rescore(only_if_higher=False)
@@ -2051,14 +2011,14 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         assert block.lcp.student_answers == expected_answers
 
         # Expect that the result is success
-        assert ("success" in result) and result["success"]
+        assert ("success" in result) and result["success"]  # noqa: PT018
 
     def test_save_problem_closed(self):
         """Ensure saving a closed problem fails."""
         block = CapaFactory.create(done=False)
 
         # Simulate that the problem is closed
-        with patch("xmodule.capa_block.ProblemBlock.closed") as mock_closed:
+        with patch("xmodule.capa_block._BuiltInProblemBlock.closed") as mock_closed:
             mock_closed.return_value = True
 
             # Try to save the problem
@@ -2066,7 +2026,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
             result = block.save_problem(get_request_dict)
 
         # Expect that the result is failure
-        assert ("success" in result) and (not result["success"])
+        assert ("success" in result) and (not result["success"])  # noqa: PT018
 
     @ddt.data(RANDOMIZATION.ALWAYS, "true")
     def test_save_problem_submitted_with_randomize(self, rerandomize):
@@ -2079,7 +2039,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         result = block.save_problem(get_request_dict)
 
         # Expect that we cannot save
-        assert ("success" in result) and (not result["success"])
+        assert ("success" in result) and (not result["success"])  # noqa: PT018
 
     @ddt.data(RANDOMIZATION.NEVER, "false", RANDOMIZATION.PER_STUDENT)
     def test_save_problem_submitted_no_randomize(self, rerandomize):
@@ -2092,7 +2052,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         result = block.save_problem(get_request_dict)
 
         # Expect that we succeed
-        assert ("success" in result) and result["success"]
+        assert ("success" in result) and result["success"]  # noqa: PT018
 
     def test_submit_button_name(self):
         """Verify the submit button label is correct."""
@@ -2288,7 +2248,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
         block.should_show_save_button = Mock(return_value=show_save_button)
 
         # Patch the capa problem's HTML rendering
-        with patch("xmodule.capa.capa_problem.LoncapaProblem.get_html") as mock_html:
+        with patch("xblock_problem.capa.capa_problem.LoncapaProblem.get_html") as mock_html:
             mock_html.return_value = "<div>Test Problem HTML</div>"
 
             # Render the problem HTML
@@ -2844,6 +2804,7 @@ class ProblemBlockTest(unittest.TestCase):  # pylint: disable=too-many-public-me
 
 
 @ddt.ddt
+@pytest.mark.django_db
 class ProblemBlockXMLTest(unittest.TestCase):
     """Tests XML strings for various problem types in XBlocks."""
 
@@ -3231,7 +3192,7 @@ class ProblemBlockXMLTest(unittest.TestCase):
     @ddt.data(*sorted(responsetypes.registry.registered_tags()))
     def test_all_response_types(self, response_tag):
         """Tests that every registered response tag is correctly returned"""
-        xml = "<problem><{response_tag}></{response_tag}></problem>".format(response_tag=response_tag)
+        xml = "<problem><{response_tag}></{response_tag}></problem>".format(response_tag=response_tag)  # noqa: UP032
         name = "Some Capa Problem"
         block = self._create_block(xml, name=name)
         assert block.problem_types == {response_tag}
@@ -3301,7 +3262,7 @@ class ProblemBlockXMLTest(unittest.TestCase):
 
         indexing_result = block.index_dictionary()
         indexing_result["problem_types"] = set(indexing_result["problem_types"])
-        self.assertDictEqual(
+        self.assertDictEqual(  # noqa: PT009
             indexing_result,
             {
                 "content_type": ProblemBlock.INDEX_CONTENT_TYPE,
@@ -3689,7 +3650,7 @@ class ProblemBlockXMLTest(unittest.TestCase):
         </problem>
         """
         )
-        with pytest.raises(Exception):
+        with pytest.raises(Exception):  # noqa: B017, PT011
             CapaFactory.create(xml=problem_xml)
 
 
@@ -3708,7 +3669,7 @@ class ComplexEncoderTest(unittest.TestCase):
 
 
 @skip_unless_lms
-@UseUnsafeCodejail()
+@pytest.mark.django_db
 class ProblemCheckTrackingTest(unittest.TestCase):
     """
     Ensure correct tracking information is included in events emitted during problem checks.
@@ -3972,7 +3933,7 @@ class ProblemCheckTrackingTest(unittest.TestCase):
         }
 
     @pytest.mark.django_db
-    @patch.object(XQueueInterface, "_http_post")
+    @patch.object(XQueueInterfaceSubmission, "send_to_submission")
     def test_file_inputs(self, mock_xqueue_post):
         """Verify tracking data for file submission and custom response inputs."""
         fnames = ["prog1.py", "prog2.py", "prog3.py"]
@@ -3985,8 +3946,8 @@ class ProblemCheckTrackingTest(unittest.TestCase):
         factory = CapaFactoryWithFiles
         block = factory.create()
 
-        # Mock the XQueueInterface post method
-        mock_xqueue_post.return_value = (0, "ok")
+        # Mock the hand-off to edx-submissions
+        mock_xqueue_post.return_value = {}
 
         answer_input_dict = {
             CapaFactoryWithFiles.input_key(response_num=2): fileobjs,
@@ -4052,10 +4013,11 @@ class ProblemBlockReportGenerationTest(unittest.TestCase):
 
     def setUp(self):
         self.find_question_label_patcher = patch(
-            "xmodule.capa.capa_problem.LoncapaProblem.find_question_label", lambda self, answer_id: answer_id
+            "xblock_problem.capa.capa_problem.LoncapaProblem.find_question_label",
+            lambda self, answer_id: answer_id,
         )
         self.find_answer_text_patcher = patch(
-            "xmodule.capa.capa_problem.LoncapaProblem.find_answer_text",
+            "xblock_problem.capa.capa_problem.LoncapaProblem.find_answer_text",
             lambda self, answer_id, current_answer: current_answer,
         )
         self.find_question_label_patcher.start()
