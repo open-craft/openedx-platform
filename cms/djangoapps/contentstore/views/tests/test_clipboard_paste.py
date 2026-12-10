@@ -77,6 +77,23 @@ class ClipboardPasteTestCase(ModuleStoreTestCase):
         # The new block should store a reference to where it was copied from
         assert new_video.copied_from_block == str(video_key)
 
+    def test_pasting_block_into_itself_is_rejected(self):
+        """Pasting a block into itself must not create a circular reference."""
+        course_key, client = self._setup_course()
+        parent_key = course_key.make_usage_key("vertical", "vertical_test")
+        original_child_count = len(self.store.get_item(parent_key).children)
+
+        copy_response = client.post(CLIPBOARD_ENDPOINT, {"usage_key": str(parent_key)}, format="json")
+        assert copy_response.status_code == 200
+
+        paste_response = client.post(XBLOCK_ENDPOINT, {
+            "parent_locator": str(parent_key),
+            "staged_content": "clipboard",
+        }, format="json")
+
+        assert paste_response.status_code == 400
+        assert len(self.store.get_item(parent_key).children) == original_child_count
+
     def test_copy_and_paste_unit(self):
         """
         Test copying a unit (vertical) from one course into another

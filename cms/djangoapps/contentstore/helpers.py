@@ -385,6 +385,11 @@ def import_staged_content_from_user_clipboard(parent_key: UsageKey, request) -> 
     if not user_clipboard:
         # Clipboard is empty or expired/error/loading
         return None, StaticFileNotices()
+
+    # Prevent circular references
+    if user_clipboard.source_usage_key == parent_key:
+        raise ValueError("Cannot import content from the clipboard into itself.")
+
     olx_str = content_staging_api.get_staged_content_olx(user_clipboard.content.id)
     node = etree.fromstring(olx_str)
     store = modulestore()
