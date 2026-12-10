@@ -3,6 +3,8 @@ Test the import_staged_content_from_user_clipboard() method, which is used to
 allow users to paste XBlocks that were copied using the staged_content/clipboard
 APIs.
 """
+from unittest.mock import patch
+
 import ddt
 from opaque_keys.edx.keys import UsageKey
 from openedx_content.api import signals as content_signals
@@ -19,6 +21,7 @@ from rest_framework.test import APIClient
 
 from cms.djangoapps.contentstore.utils import reverse_usage_url
 from openedx.core.djangoapps.content_libraries import api as library_api
+from openedx.core.djangoapps.content_staging import api as content_staging_api
 from openedx.core.djangoapps.content_tagging import api as tagging_api
 from xmodule.modulestore.django import contentstore, modulestore
 from xmodule.modulestore.tests.django_utils import ImmediateOnCommitMixin, ModuleStoreTestCase, upload_file_to_course
@@ -94,6 +97,105 @@ class ClipboardPasteTestCase(ModuleStoreTestCase):
         assert paste_response.status_code == 400
         assert len(self.store.get_item(parent_key).children) == original_child_count
 
+    @ddt.data(
+        ("chapter", "course", True),
+        ("chapter", "chapter", False),
+        ("chapter", "sequential", False),
+        ("chapter", "vertical", False),
+        ("sequential", "course", False),
+        ("sequential", "chapter", True),
+        ("sequential", "sequential", False),
+        ("sequential", "vertical", False),
+        ("vertical", "course", False),
+        ("vertical", "chapter", False),
+        ("vertical", "sequential", True),
+        ("vertical", "vertical", False),
+        ("html", "course", False),
+        ("html", "chapter", False),
+        ("html", "sequential", False),
+        ("html", "vertical", True),
+    )
+    @ddt.unpack
+    def test_paste_course_outline_hierarchy(self, source_type, target_type, allowed):
+        """Only paste each outline level into its expected parent."""
+        source_course = CourseFactory.create()
+        source_section = BlockFactory.create(parent=source_course, category="chapter")
+        source_subsection = BlockFactory.create(parent=source_section, category="sequential")
+        source_unit = BlockFactory.create(parent=source_subsection, category="vertical")
+        source_component = BlockFactory.create(parent=source_unit, category="html")
+        sources = {
+            "chapter": source_section,
+            "sequential": source_subsection,
+            "vertical": source_unit,
+            "html": source_component,
+        }
+
+        dest_course = CourseFactory.create()
+        dest_section = BlockFactory.create(parent=dest_course, category="chapter")
+        dest_subsection = BlockFactory.create(parent=dest_section, category="sequential")
+        dest_unit = BlockFactory.create(parent=dest_subsection, category="vertical")
+        targets = {
+            "course": dest_course,
+            "chapter": dest_section,
+            "sequential": dest_subsection,
+            "vertical": dest_unit,
+        }
+        target_key = targets[target_type].location
+        original_children = list(self.store.get_item(target_key).children)
+        client = APIClient()
+        client.login(username=self.user.username, password=self.user_password)
+        source = sources[source_type]
+        if source_type in ("chapter", "sequential"):
+            # The clipboard API refuses to copy large trees, but these can be staged (e.g. from libraries).
+            content_staging_api.save_content_to_user_clipboard(
+                user_id=self.user.id,
+                block_type=source_type,
+                olx=f'<{source_type} display_name="Staged"/>',
+                display_name="Staged",
+                suggested_url_name="staged",
+                tags={},
+                copied_from=source.location,
+            )
+        else:
+            copy_response = client.post(CLIPBOARD_ENDPOINT, {"usage_key": str(source.location)}, format="json")
+            assert copy_response.status_code == 200
+
+        if allowed:
+            response = client.post(XBLOCK_ENDPOINT, {
+                "parent_locator": str(target_key),
+                "staged_content": "clipboard",
+            }, format="json")
+            assert response.status_code == 200
+            new_key = UsageKey.from_string(response.json()["locator"])
+            assert new_key.block_type == source_type
+            assert self.store.get_item(target_key).children == original_children + [new_key]
+        else:
+            with patch("cms.djangoapps.contentstore.helpers._import_xml_node_to_parent") as import_node:
+                response = client.post(XBLOCK_ENDPOINT, {
+                    "parent_locator": str(target_key),
+                    "staged_content": "clipboard",
+                }, format="json")
+            assert response.status_code == 400
+            assert "Sections belong in courses" in response.json()["error"]
+            import_node.assert_not_called()
+            assert self.store.get_item(target_key).children == original_children
+
+    def test_paste_component_into_experiment_group(self):
+        """Components can still be pasted into a content experiment's group."""
+        course_key, client = self._setup_course()
+        unit = self.store.get_item(course_key.make_usage_key("vertical", "vertical_test"))
+        experiment = BlockFactory.create(parent=unit, category="split_test")
+        group = BlockFactory.create(parent=experiment, category="vertical")
+        video_key = course_key.make_usage_key("video", "sample_video")
+        assert client.post(CLIPBOARD_ENDPOINT, {"usage_key": str(video_key)}, format="json").status_code == 200
+
+        response = client.post(XBLOCK_ENDPOINT, {
+            "parent_locator": str(group.location),
+            "staged_content": "clipboard",
+        }, format="json")
+        assert response.status_code == 200
+        assert UsageKey.from_string(response.json()["locator"]) in self.store.get_item(group.location).children
+
     def test_copy_and_paste_unit(self):
         """
         Test copying a unit (vertical) from one course into another
@@ -148,6 +250,7 @@ class ClipboardPasteTestCase(ModuleStoreTestCase):
         with self.store.bulk_operations(dest_course.id):
             dest_chapter = BlockFactory.create(parent=dest_course, category='chapter', display_name='Section')
             dest_sequential = BlockFactory.create(parent=dest_chapter, category='sequential', display_name='Subsection')
+            dest_unit = BlockFactory.create(parent=dest_sequential, category='vertical', display_name='Unit')
 
         # Copy the block
         client = APIClient()
@@ -155,9 +258,9 @@ class ClipboardPasteTestCase(ModuleStoreTestCase):
         copy_response = client.post(CLIPBOARD_ENDPOINT, {"usage_key": str(source_block.location)}, format="json")
         assert copy_response.status_code == 200
 
-        # Paste the unit
+        # Paste the component
         paste_response = client.post(XBLOCK_ENDPOINT, {
-            "parent_locator": str(dest_sequential.location),
+            "parent_locator": str(dest_unit.location),
             "staged_content": "clipboard",
         }, format="json")
         assert paste_response.status_code == 200
@@ -474,6 +577,9 @@ class ClipboardPasteFromV2LibraryTestCase(OpenEdxEventsTestMixin, ImmediateOnCom
         assert lib_block_meta.draft_version_num == 3
 
         self.course = CourseFactory.create(display_name='Course')
+        section = BlockFactory.create(parent=self.course, category='chapter')
+        subsection = BlockFactory.create(parent=section, category='sequential')
+        self.unit = BlockFactory.create(parent=subsection, category='vertical')
 
         taxonomy_all_org = tagging_api.create_taxonomy(
             "test_taxonomy",
@@ -496,7 +602,7 @@ class ClipboardPasteFromV2LibraryTestCase(OpenEdxEventsTestMixin, ImmediateOnCom
         assert copy_response.status_code == 200
 
         paste_response = self.client.post(XBLOCK_ENDPOINT, {
-            "parent_locator": str(self.course.usage_key),
+            "parent_locator": str(self.unit.usage_key),
             "staged_content": "clipboard",
         }, format="json")
         assert paste_response.status_code == 200
@@ -558,7 +664,7 @@ class ClipboardPasteFromV2LibraryTestCase(OpenEdxEventsTestMixin, ImmediateOnCom
         assert copy_response.status_code == 200
 
         paste_response = self.client.post(XBLOCK_ENDPOINT, {
-            "parent_locator": str(self.course.usage_key),
+            "parent_locator": str(self.unit.usage_key),
             "staged_content": "clipboard",
         }, format="json")
         assert paste_response.status_code == 200
@@ -588,7 +694,7 @@ class ClipboardPasteFromV2LibraryTestCase(OpenEdxEventsTestMixin, ImmediateOnCom
             assert copy_response.status_code == 200
 
             paste_response = self.client.post(XBLOCK_ENDPOINT, {
-                "parent_locator": str(self.course.usage_key),
+                "parent_locator": str(self.unit.usage_key),
                 "staged_content": "clipboard",
             }, format="json")
             assert paste_response.status_code == 200
@@ -623,8 +729,11 @@ class ClipboardPasteFromV1LibraryTestCase(ModuleStoreTestCase):
 
         # Create a library content block (lc), point it out our library, and sync it.
         self.course = CourseFactory.create(display_name='Course')
+        section = BlockFactory.create(parent=self.course, category='chapter')
+        subsection = BlockFactory.create(parent=section, category='sequential')
+        self.unit = BlockFactory.create(parent=subsection, category='vertical')
         self.orig_lc_block = BlockFactory.create(
-            parent=self.course,
+            parent=self.unit,
             category="library_content",
             source_library_id=str(self.library.context_key),
             display_name="LC Block",
@@ -672,7 +781,7 @@ class ClipboardPasteFromV1LibraryTestCase(ModuleStoreTestCase):
 
         # Paste the Library content block:
         paste_response = self.client.post(XBLOCK_ENDPOINT, {
-            "parent_locator": str(self.course.location),
+            "parent_locator": str(self.unit.location),
             "staged_content": "clipboard",
         }, format="json")
         assert paste_response.status_code == 200

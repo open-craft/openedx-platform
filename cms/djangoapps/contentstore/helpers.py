@@ -368,6 +368,29 @@ def _replace_strings(obj: dict | list | str, old_str: str, new_str: str):
     return obj
 
 
+class InvalidClipboardDestination(ValueError):
+    """The clipboard content cannot be pasted at the requested location."""
+
+
+def _validate_clipboard_destination(parent: XBlock, block_type: str):
+    """Validate the course outline level before importing clipboard content."""
+    outline_children = {
+        "course": "chapter",
+        "chapter": "sequential",
+        "sequential": "vertical",
+    }
+    if parent.category in outline_children:
+        valid = block_type == outline_children[parent.category]
+    else:
+        valid = (
+            parent.has_children
+            and parent.category != "split_test"
+            and block_type not in outline_children.values()
+        )
+    if not valid:
+        raise InvalidClipboardDestination
+
+
 def import_staged_content_from_user_clipboard(parent_key: UsageKey, request) -> tuple[XBlock | None, StaticFileNotices]:
     """
     Import a block (along with its children and any required static assets) from
@@ -395,6 +418,7 @@ def import_staged_content_from_user_clipboard(parent_key: UsageKey, request) -> 
     store = modulestore()
     with store.bulk_operations(parent_key.course_key):
         parent_descriptor = store.get_item(parent_key)
+        _validate_clipboard_destination(parent_descriptor, node.tag)
         # Some blocks like drag-and-drop only work here with the full XBlock runtime loaded:
         parent_xblock = _load_preview_block(request, parent_descriptor)
         new_xblock = _import_xml_node_to_parent(

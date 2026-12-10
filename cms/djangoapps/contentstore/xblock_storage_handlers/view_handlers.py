@@ -73,6 +73,7 @@ from xmodule.modulestore.inheritance import own_metadata
 from xmodule.tabs import CourseTabList
 
 from ..helpers import (
+    InvalidClipboardDestination,
     concat_static_file_notices,
     get_parent_xblock,
     import_staged_content_from_user_clipboard,
@@ -764,6 +765,13 @@ def _create_block(request):
                 parent_key=usage_key,
                 request=request,
             )
+        except InvalidClipboardDestination:
+            return JsonResponse({
+                "error": _(
+                    "This content cannot be pasted here. Sections belong in courses, subsections in sections, "
+                    "units in subsections, and components in units."
+                ),
+            }, status=400)
         except Exception:  # pylint: disable=broad-except
             log.exception(
                 "Could not paste component into location {}".format(usage_key)  # noqa: UP032
