@@ -36,6 +36,7 @@ from rest_framework.viewsets import ViewSet
 from wiki.models import ArticleRevision
 from wiki.models.pluginbase import RevisionPluginRevision
 
+from common.djangoapps.track import segment
 from common.djangoapps.entitlements.models import CourseEntitlement
 from common.djangoapps.student.models import (  # lint-amnesty, pylint: disable=unused-import
     CourseEnrollmentAllowed,
@@ -64,6 +65,7 @@ from openedx.core.djangoapps.user_api import accounts
 from openedx.core.djangoapps.user_api.accounts.image_helpers import get_profile_image_names, set_has_profile_image
 from openedx.core.djangoapps.user_api.accounts.utils import handle_retirement_cancellation
 from openedx.core.djangoapps.user_authn.exceptions import AuthFailedError
+from openedx.core.djangolib.oauth2_retirement_utils import retire_dot_oauth2_models
 from openedx.core.lib.api.authentication import BearerAuthentication, BearerAuthenticationAllowInactiveUser
 from openedx.core.lib.api.parsers import MergePatchParser
 
@@ -508,9 +510,17 @@ class AccountDeactivationView(APIView):
         """
         POST /api/user/v1/accounts/{username}/deactivate/
 
-        Marks the user as having no password set for deactivation purposes.
+        Marks the user as having no password set for deactivation purposes,
+        and deletes the OAuth2 applications and tokens that belong to the user.
         """
-        _set_unusable_password(User.objects.get(username=username))
+        user = User.objects.get(username=username)
+        segment.identify(user.id, {"is_disabled": "true"})
+        _set_unusable_password(user)
+        # Revoke the user's OAuth2 applications and tokens so a deactivated account
+        # cannot retain API access through an existing token. This matches the other
+        # deactivation paths (support tooling and self-service account deletion),
+        # which both call retire_dot_oauth2_models.
+        retire_dot_oauth2_models(user)
         return Response(get_account_settings(request, [username])[0])
 
 
