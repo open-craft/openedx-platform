@@ -1109,6 +1109,20 @@ FEATURES = {
     'DISABLE_DATES_TAB': False,
 }
 
+# .. toggle_name: settings.ENABLE_OAUTH2_PROVIDER_MANAGEMENT_UI
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: False
+# .. toggle_description: Mount django-oauth-toolkit's self-service application- and
+#   token-management views (applications/, applications/register/, authorized_tokens/, etc.)
+#   under /_o/. These are disabled by default because they are gated by login only, which
+#   lets any authenticated user register an OAuth2 application (GHSA-877g-9m6g-mqrf). When
+#   enabled, the views are mounted but restricted to staff users. Operators should normally
+#   manage applications through Django admin or /api-admin/ and leave this off.
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2026-12-11
+# .. toggle_tickets: https://github.com/openedx/openedx-platform/security/advisories/GHSA-877g-9m6g-mqrf
+ENABLE_OAUTH2_PROVIDER_MANAGEMENT_UI = False
+
 # Specifies extra XBlock fields that should available when requested via the Course Blocks API
 # Should be a list of tuples of (block_type, field_name), where block_type can also be "*" for all block types.
 # e.g. COURSE_BLOCKS_API_EXTRA_FIELDS = [  ('course', 'other_course_settings'), ("problem", "weight")  ]
