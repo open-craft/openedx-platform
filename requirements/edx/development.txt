@@ -343,7 +343,7 @@ distlib==0.4.0
     # via
     #   -r requirements/edx/testing.txt
     #   virtualenv
-django==5.2.19
+django==5.2.20
     # via
     #   -c requirements/common_constraints.txt
     #   -c requirements/constraints.txt
@@ -1209,7 +1209,7 @@ libsass==0.10.0
     # via
     #   -c requirements/constraints.txt
     #   -r requirements/edx/assets.txt
-lti-consumer-xblock==9.16.1
+lti-consumer-xblock==9.16.2
     # via
     #   -r requirements/edx/doc.txt
     #   -r requirements/edx/testing.txt
