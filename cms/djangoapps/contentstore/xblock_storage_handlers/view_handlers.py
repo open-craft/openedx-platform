@@ -765,13 +765,11 @@ def _create_block(request):
                 parent_key=usage_key,
                 request=request,
             )
-        except InvalidClipboardDestination:
-            return JsonResponse({
-                "error": _(
-                    "This content cannot be pasted here. Sections belong in courses, subsections in sections, "
-                    "units in subsections, and components in units."
-                ),
-            }, status=400)
+        except InvalidClipboardDestination as e:
+            log.exception(
+                "Could not paste component into location {}".format(usage_key)  # noqa: UP032
+            )
+            return JsonResponse({"error": str(e)}, status=400)
         except Exception:  # pylint: disable=broad-except
             log.exception(
                 "Could not paste component into location {}".format(usage_key)  # noqa: UP032

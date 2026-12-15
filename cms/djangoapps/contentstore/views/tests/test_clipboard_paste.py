@@ -176,7 +176,7 @@ class ClipboardPasteTestCase(ModuleStoreTestCase):
                     "staged_content": "clipboard",
                 }, format="json")
             assert response.status_code == 400
-            assert "Sections belong in courses" in response.json()["error"]
+            assert "Cannot paste this block at the requested location." in response.json()["error"]
             import_node.assert_not_called()
             assert self.store.get_item(target_key).children == original_children
 

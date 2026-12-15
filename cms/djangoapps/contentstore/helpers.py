@@ -371,6 +371,9 @@ def _replace_strings(obj: dict | list | str, old_str: str, new_str: str):
 class InvalidClipboardDestination(ValueError):
     """The clipboard content cannot be pasted at the requested location."""
 
+    def __init__(self, message="Cannot paste this block at the requested location."):
+        super().__init__(message)
+
 
 def _validate_clipboard_destination(parent: XBlock, block_type: str):
     """Validate the course outline level before importing clipboard content."""
@@ -385,6 +388,7 @@ def _validate_clipboard_destination(parent: XBlock, block_type: str):
         valid = (
             parent.has_children
             and parent.category != "split_test"
+            and block_type != "course"
             and block_type not in outline_children.values()
         )
     if not valid:
@@ -411,7 +415,7 @@ def import_staged_content_from_user_clipboard(parent_key: UsageKey, request) -> 
 
     # Prevent circular references
     if user_clipboard.source_usage_key == parent_key:
-        raise ValueError("Cannot import content from the clipboard into itself.")
+        raise InvalidClipboardDestination("Cannot import content from the clipboard into itself.")
 
     olx_str = content_staging_api.get_staged_content_olx(user_clipboard.content.id)
     node = etree.fromstring(olx_str)
