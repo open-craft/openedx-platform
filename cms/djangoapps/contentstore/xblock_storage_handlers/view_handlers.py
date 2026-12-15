@@ -73,6 +73,7 @@ from xmodule.modulestore.inheritance import own_metadata
 from xmodule.tabs import CourseTabList
 
 from ..helpers import (
+    InvalidClipboardDestination,
     concat_static_file_notices,
     get_parent_xblock,
     import_staged_content_from_user_clipboard,
@@ -764,6 +765,11 @@ def _create_block(request):
                 parent_key=usage_key,
                 request=request,
             )
+        except InvalidClipboardDestination as e:
+            log.exception(
+                "Could not paste component into location {}".format(usage_key)  # noqa: UP032
+            )
+            return JsonResponse({"error": str(e)}, status=400)
         except Exception:  # pylint: disable=broad-except
             log.exception(
                 "Could not paste component into location {}".format(usage_key)  # noqa: UP032
