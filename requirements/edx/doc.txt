@@ -512,7 +512,7 @@ edx-api-doc-tools==2.1.0
     #   openedx-authz
 edx-auth-backends==4.6.2
     # via -r requirements/edx/base.txt
-edx-bulk-grades==1.2.0
+edx-bulk-grades==1.2.1
     # via
     #   -r requirements/edx/base.txt
     #   staff-graded-xblock
@@ -557,7 +557,7 @@ edx-django-utils==8.0.1
     #   openedx-events
     #   ora2
     #   super-csv
-edx-drf-extensions==10.6.0
+edx-drf-extensions==10.6.1
     # via
     #   -r requirements/edx/base.txt
     #   edx-completion
@@ -1002,7 +1002,7 @@ openedx-atlas==0.7.0
     #   openedx-forum
 openedx-authz==0.20.0
     # via -r requirements/edx/base.txt
-openedx-calc==4.0.2
+openedx-calc==4.0.4
     # via -r requirements/edx/base.txt
 openedx-django-pyfs==3.8.0
     # via
