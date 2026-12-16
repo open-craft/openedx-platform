@@ -685,7 +685,7 @@ edx-auth-backends==5.0.0
     # via
     #   -r requirements/edx/doc.txt
     #   -r requirements/edx/testing.txt
-edx-bulk-grades==2.0.0
+edx-bulk-grades==2.0.1
     # via
     #   -r requirements/edx/doc.txt
     #   -r requirements/edx/testing.txt
@@ -742,7 +742,7 @@ edx-django-utils==8.0.1
     #   ora2
     #   super-csv
     #   xblocks-contrib
-edx-drf-extensions==10.6.0
+edx-drf-extensions==10.6.1
     # via
     #   -r requirements/edx/doc.txt
     #   -r requirements/edx/testing.txt
@@ -1377,7 +1377,7 @@ openedx-authz==1.23.1
     # via
     #   -r requirements/edx/doc.txt
     #   -r requirements/edx/testing.txt
-openedx-calc==5.0.0
+openedx-calc==5.0.1
     # via
     #   -r requirements/edx/doc.txt
     #   -r requirements/edx/testing.txt
