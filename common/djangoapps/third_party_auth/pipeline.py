@@ -100,6 +100,7 @@ from common.djangoapps.third_party_auth.utils import (
     is_enterprise_customer_user,
     is_oauth_provider,
     is_saml_provider,
+    provider_trusts_email_for_linking,
     user_exists,
 )
 from common.djangoapps.track import segment
@@ -838,7 +839,8 @@ def associate_by_email_if_saml(auth_entry, backend, details, user, strategy, *ar
 
     This association is done ONLY if the user entered the pipeline belongs to a SAML provider, and either:
     * the learner is already linked to the enterprise customer associated with the same IdP, or
-    * the provider is allow-listed in the `THIRD_PARTY_AUTH_AUTO_LINK_EMAIL_PROVIDERS` setting.
+    * the provider is marked as trusted for e-mail linking with `{"TRUST_EMAIL_FOR_LINKING": true}` in its
+      "Advanced settings", and the identity is not linked to an account yet.
     """
     from openedx.features.enterprise_support.api import enterprise_is_enabled
 
@@ -895,17 +897,6 @@ def associate_by_email_if_saml(auth_entry, backend, details, user, strategy, *ar
                              'Provider ID: %s, Exception: %s', current_user.id, current_user.email,
                              current_provider.provider_id, ex)
 
-    def is_auto_link_email_provider():
-        """
-        Whether the current SAML provider is configured for automatic email-based account linking.
-
-        TODO: This is a temporary mechanism that reads the allow-list from the Django setting. It should be
-        be replaced with a dedicated field on `ProviderConfig` (e.g. `enable_email_auto_linking`) so that
-        it can be configured per provider through the admin instead of via Django settings.
-        """
-        target_providers = getattr(settings, "THIRD_PARTY_AUTH_AUTO_LINK_EMAIL_PROVIDERS", [])
-        return bool(current_provider) and current_provider.provider_id in target_providers
-
     saml_provider, current_provider = is_saml_provider(strategy.request.backend.name, kwargs)
 
     if saml_provider:
@@ -913,15 +904,15 @@ def associate_by_email_if_saml(auth_entry, backend, details, user, strategy, *ar
         current_user = user if user else get_user()
 
         if current_user:
-            if not is_auto_link_email_provider():
-                # For providers that are not allow-listed, only link automatically when the learner is already
-                # linked to the enterprise customer associated with the current identity provider.
+            if not provider_trusts_email_for_linking(current_provider):
+                # For providers that are not trusted for e-mail linking, only link automatically when the learner is
+                # already linked to the enterprise customer associated with the current identity provider.
                 # `associate_by_email_if_enterprise_user` passes the pipeline `user` through, so it never overrides
                 # an existing association.
                 associate_response = associate_by_email_if_enterprise_user()
 
             elif kwargs.get('social'):
-                # Allow-listed provider, but this SAML identity (uid) is ALREADY associated with an account, which
+                # Trusted provider, but this SAML identity (uid) is ALREADY associated with an account, which
                 # `social_user` resolved into the pipeline `user`. Respect that existing association and never
                 # override it by email.
                 #
@@ -931,13 +922,15 @@ def associate_by_email_if_saml(auth_entry, backend, details, user, strategy, *ar
                 associate_response = None
 
             else:
-                # Allow-listed provider and this SAML identity is NOT yet associated with any account: treat the
+                # Trusted provider and this SAML identity is NOT yet associated with any account: treat the
                 # IdP-verified email as authoritative and link to the existing active account that matches it.
                 #
                 # Passing `user=None` ensures that the account is resolved from the email.
                 # This guards against the social auth being silently attached to a different account that
-                # is currently logged in. `associate_by_email` still guards against multiple matches, 
-                # and we require the matched account to be active.
+                # is currently logged in. `get_associated_user_by_email_response` checks the provider's
+                # `TRUST_EMAIL_FOR_LINKING` setting again (SAML responses carry no verified-email claim), requires
+                # the matched account to be active, and never links staff or superuser accounts.
+                # `associate_by_email` still guards against multiple matches.
                 #
                 # Note: if a different user is already logged in (session/cookies) when this switches the pipeline
                 # to the email-matched account, the logged-in cookies are not refreshed (`set_logged_in_cookies`
