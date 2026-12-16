@@ -19,6 +19,7 @@ from cms.djangoapps.contentstore.rest_api.v4.views.home import (
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase, routed_actions
 from cms.djangoapps.contentstore.utils import reverse_course_url
 from cms.lib.spectacular import CmsAutoSchema
+from common.djangoapps.student.roles import CourseStaffRole
 from openedx.core.djangoapps.content.course_overviews.tests.factories import (
     CourseOverviewFactory,
 )
@@ -26,6 +27,10 @@ from openedx.core.djangoapps.content.course_overviews.tests.factories import (
 _MOCK_GET_COURSE_CONTEXT_V2 = (
     "cms.djangoapps.contentstore.rest_api.v4.views.home.get_course_context_v2"
 )
+
+
+def _iso_datetime(value):
+    return value.isoformat().replace("+00:00", "Z")
 
 
 class TestHomeCoursesViewSetPermissions(APITestCase):
@@ -82,7 +87,7 @@ class TestHomeCoursesViewSet(CourseTestCase):
                 tzinfo=timezone.utc  # noqa: UP017
             ),
         )
-        self.non_staff_client, _ = self.create_non_staff_authed_user_client()
+        self.non_staff_client, self.non_staff_user = self.create_non_staff_authed_user_client()
 
     def test_home_page_response(self):
         """GET /v4/home/courses/ must return the 7-field ADR 0032 pagination envelope."""
@@ -112,6 +117,7 @@ class TestHomeCoursesViewSet(CourseTestCase):
                         ("run", self.course.id.run),
                         ("url", f"/course/{course_id}"),
                         ("is_active", True),
+                        ("created", _iso_datetime(self.active_course.created)),
                     ]
                 ),
                 OrderedDict(
@@ -135,6 +141,7 @@ class TestHomeCoursesViewSet(CourseTestCase):
                         ("run", self.archived_course.id.run),
                         ("url", f"/course/{str(self.archived_course.id)}"),
                         ("is_active", False),
+                        ("created", _iso_datetime(self.archived_course.created)),
                     ]
                 ),
             ],
@@ -152,6 +159,59 @@ class TestHomeCoursesViewSet(CourseTestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # noqa: PT009
         self.assertDictEqual(expected_response, response.data)  # noqa: PT009
+
+    def test_org_filter_composes_with_filters_ordering_and_pagination(self):
+        """org, search, status, ordering, and pagination combine before count and pages."""
+        one_key = self.store.make_course_key("page-org", "alpha-one", "run")
+        one = CourseOverviewFactory.create(id=one_key, org="page-org", display_name="Alpha One")
+        two_key = self.store.make_course_key("page-org", "alpha-two", "run")
+        two = CourseOverviewFactory.create(id=two_key, org="page-org", display_name="Alpha Two")
+
+        # Each row is excluded by exactly one filter: wrong org, wrong search, or archived.
+        other_org_key = self.store.make_course_key("other-org", "alpha-three", "run")
+        CourseOverviewFactory.create(id=other_org_key, org="other-org", display_name="Alpha Three")
+        wrong_search_key = self.store.make_course_key("page-org", "beta-one", "run")
+        CourseOverviewFactory.create(id=wrong_search_key, org="page-org", display_name="Beta One")
+        archived_key = self.store.make_course_key("page-org", "alpha-archived", "run")
+        CourseOverviewFactory.create(
+            id=archived_key,
+            org="page-org",
+            display_name="Alpha Archived",
+            end=(datetime.now() - timedelta(days=1)).replace(tzinfo=timezone.utc),  # noqa: UP017
+        )
+
+        params = {
+            "org": "page-org",
+            "search": "Alpha",
+            "ordering": "display_name",
+            "active_only": "true",
+            "page_size": "1",
+        }
+        first_page = self.client.get(self.api_v4_url, {**params, "page": "1"})
+        second_page = self.client.get(self.api_v4_url, {**params, "page": "2"})
+
+        assert first_page.status_code == status.HTTP_200_OK
+        assert first_page.data["count"] == 2
+        assert first_page.data["num_pages"] == 2
+        assert [c["course_key"] for c in first_page.data["results"]["courses"]] == [str(one.id)]
+        assert second_page.status_code == status.HTTP_200_OK
+        assert second_page.data["count"] == 2
+        assert second_page.data["num_pages"] == 2
+        assert [c["course_key"] for c in second_page.data["results"]["courses"]] == [str(two.id)]
+
+    def test_org_filter_does_not_expand_user_visibility(self):
+        """A user only sees courses they can access, even when the org matches."""
+        visible_key = self.store.make_course_key("private-org", "visible", "run")
+        visible = CourseOverviewFactory.create(id=visible_key, org="private-org", display_name="Visible")
+        hidden_key = self.store.make_course_key("private-org", "hidden", "run")
+        CourseOverviewFactory.create(id=hidden_key, org="private-org", display_name="Hidden")
+        CourseStaffRole(visible.id).add_users(self.non_staff_user)
+
+        response = self.non_staff_client.get(self.api_v4_url, {"org": "private-org"})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["count"] == 1
+        assert [c["course_key"] for c in response.data["results"]["courses"]] == [str(visible.id)]
 
     def test_active_only_query_if_passed(self):
         """?active_only=true must return only active courses."""

@@ -132,9 +132,10 @@ class HomeCoursesViewSet(StandardizedErrorMixin, viewsets.ViewSet):
         - 0036: **out of scope.** This endpoint returns a flat paginated list
           governed by ADR 0032; ADR 0036 explicitly excludes flat lists from
           its ``?view=`` / ``?depth=`` / minimal-by-default requirements. Each
-          course item carries 9 thin top-level fields (``course_key``,
-          ``display_name``, ``lms_link``, ``cms_link``, ``number``, ``org``,
-          ``rerun_link``, ``run``, ``url``, ``is_active``) — no nested
+          course item carries only thin top-level fields (``course_key``,
+          ``display_name``, ``lms_link``, ``cms_link``, ``number``,
+          ``display_number``, ``org``, ``display_org``, ``rerun_link``,
+          ``run``, ``url``, ``is_active``, ``created``) — no nested
           children, no embedded full sub-objects, no tree shape. Per-item
           ``?fields=`` subset filtering is a possible follow-up (would require
           a dynamic-fields serializer mixin and per-field schema documentation)
@@ -242,7 +243,8 @@ class HomeCoursesViewSet(StandardizedErrorMixin, viewsets.ViewSet):
                         "rerun_link": "/course_rerun/course-v1:edX+E2E-101+course",
                         "run": "course",
                         "url": "/course/course-v1:edX+E2E-101+course",
-                        "is_active": true
+                        "is_active": true,
+                        "created": "2024-01-16T13:09:11.540615Z"
                     }
                 ],
                 "in_process_course_actions": []
