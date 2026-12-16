@@ -790,7 +790,9 @@ openedx-atlas==0.7.0
     # via
     #   -r requirements/edx/kernel.in
     #   openedx-forum
-openedx-calc==4.0.2
+openedx-authz==0.20.0
+    # via -r requirements/edx/kernel.in
+openedx-calc==4.0.4
     # via -r requirements/edx/kernel.in
 openedx-django-pyfs==3.7.0
     # via
